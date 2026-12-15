@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
-    <title>VOX NEO 1.5</title>
+    <title>VOX NEO 1.7</title>
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#101116">
     <style>
@@ -21,6 +21,7 @@
         body.pink-theme { --bg-color:#fdf2f8; --bg-secondary:#fff; --bg-card:#fce7f3; --bg-hover:#fbcfe8; --border-color:#f9a8d4; --text-main:#831843; --text-muted:#db2777; --msg-in:#fff; --msg-out:linear-gradient(135deg,#f472b6,#ec4899); --glass-bg:rgba(253,242,248,0.85); --glass-border:rgba(249,168,212,0.3); }
 
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent;}
+        .message.reply-highlight { outline: 2px solid var(--accent-blue); outline-offset: 3px; transition: outline-color .25s ease; }
         body { background-color: var(--bg-color); color: var(--text-main); height: 100vh; height: 100dvh; display: flex; justify-content: center; align-items: center; overflow: hidden; font-size: 14px; background-image: radial-gradient(circle at 15% 50%, rgba(57,139,255,0.08), transparent 25%), radial-gradient(circle at 85% 30%, rgba(137,92,255,0.08), transparent 25%); background-attachment: fixed; }
 
         #toast-container { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
@@ -446,6 +447,7 @@
     <div class="ctx-menu" id="ctxMenu" onclick="closeCtxMenu(event)">
         <div class="menu-content" onclick="event.stopPropagation()">
             <button class="menu-btn" onclick="ctxReply()" data-i18n="reply">↩️ Ответить</button>
+            <button class="menu-btn" onclick="ctxCopy()">📋 Копировать текст</button>
             <button class="menu-btn" onclick="openReactionMenu()" data-i18n="react">👍 Реакция</button>
             <button class="menu-btn" onclick="ctxPin()" id="ctxPinBtn">📌 Закрепить</button>
             <button class="menu-btn" onclick="ctxEdit()" id="ctxEditBtn" style="display:none;" data-i18n="edit">✏️ Редактировать</button>
@@ -628,6 +630,8 @@
         let currentSearchTab = 'all';
         let recentSearches = [];
         let lastProcessedMsgKey = null;
+        let seenMessageKeys = new Set();
+        let hasInitialMessageSnapshot = false;
         let reactionTargetMsgId = null;
         let actionTargetChatID = null;
         let actionTargetChatName = null;
@@ -781,22 +785,35 @@
                     if (!voxId) throw new Error('Не удалось создать уникальный ID.');
 
                     try {
-                        await set(ref(db, 'users/' + newUid), { name: email.split('@')[0], voxId: voxId, avatar: tempAvatarBase64 || "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } });
-                        try { await set(ref(db, 'vox_ids/' + voxId), newUid); } catch(e) {}
+                        const profile = { name: email.split('@')[0], voxId: voxId, avatar: tempAvatarBase64 || "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } };
+                        await update(ref(db), { [`users/${newUid}`]: profile, [`vox_ids/${voxId}`]: newUid });
                     } catch (profileError) {
                         await userCredential.user.delete();
                         throw new Error('Ошибка создания профиля: ' + profileError.message);
                     }
-                    try { await sendEmailVerification(userCredential.user); } catch(e) {}
+                    try {
+                        await sendEmailVerification(userCredential.user);
+                        showToast('Аккаунт создан. Проверьте почту: письмо для подтверждения отправлено.', 'success');
+                    } catch (verificationError) {
+                        showToast('Аккаунт создан, но письмо подтверждения не отправилось: ' + verificationError.message, 'error');
+                    }
                     isRegisterMode = false;
                 } else {
                     await signInWithEmailAndPassword(auth, email, password);
                 }
             } catch (error) {
-                if (error.code === 'auth/wrong-password') errorEl.innerText = 'Неверный пароль.';
-                else if (error.code === 'auth/user-not-found') errorEl.innerText = 'Аккаунт не найден.';
-                else if (error.code === 'auth/email-already-in-use') errorEl.innerText = 'Email уже занят.';
-                else errorEl.innerText = 'Ошибка: ' + error.message;
+                const authMessages = {
+                    'auth/wrong-password': 'Неверный пароль.',
+                    'auth/invalid-credential': 'Неверный Email или пароль.',
+                    'auth/user-not-found': 'Аккаунт не найден.',
+                    'auth/email-already-in-use': 'Этот Email уже зарегистрирован.',
+                    'auth/invalid-email': 'Проверьте правильность Email.',
+                    'auth/weak-password': 'Пароль слишком простой. Используйте минимум 6 символов.',
+                    'auth/too-many-requests': 'Слишком много попыток. Попробуйте позже.',
+                    'auth/network-request-failed': 'Нет соединения. Проверьте интернет.',
+                    'auth/operation-not-allowed': 'Вход по Email отключён в настройках Firebase.'
+                };
+                errorEl.innerText = authMessages[error.code] || ('Ошибка: ' + (error.message || 'неизвестная ошибка'));
             }
         };
 
@@ -808,7 +825,10 @@
                     let profileSnap = await get(ref(db, 'users/' + userID));
                     if (!profileSnap.exists()) { 
                         const voxId = 'VOX-' + Math.random().toString(36).substring(2, 6).toUpperCase();
-                        await set(ref(db, 'users/' + userID), { name: 'Гость', voxId: voxId, avatar: "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } });
+                        await update(ref(db), {
+                            [`users/${userID}`]: { name: 'Гость', voxId: voxId, avatar: "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } },
+                            [`vox_ids/${voxId}`]: userID
+                        });
                         profileSnap = await get(ref(db, 'users/' + userID));
                     }
                     if (!profileSnap.val().voxId) {
@@ -959,6 +979,18 @@
         window.togglePrivacy = async function(key, value) {
             try {
                 await update(ref(db, `users/${userID}/privacy`), { [key]: value });
+                if (key === 'hideStatus') {
+                    if (value) {
+                        await update(ref(db, `users/${userID}`), { status: 'offline', lastSeen: Date.now() });
+                    } else {
+                        const connected = await get(ref(db, '.info/connected'));
+                        if (connected.val() === true) {
+                            await set(ref(db, `users/${userID}/status`), 'online');
+                            onDisconnect(ref(db, `users/${userID}/status`)).set('offline').catch(() => {});
+                            onDisconnect(ref(db, `users/${userID}/lastSeen`)).set(Date.now()).catch(() => {});
+                        }
+                    }
+                }
                 showToast('Настройки приватности обновлены', 'success');
             } catch(e) { showToast('Ошибка: ' + e.message, 'error'); }
         };
@@ -1139,6 +1171,8 @@
             
             currentChatID = friendID;
             lastProcessedMsgKey = null;
+            seenMessageKeys = new Set();
+            hasInitialMessageSnapshot = false;
             replyToId = null;
             const rb = document.getElementById('replyBlock');
             if (rb) rb.style.display = 'none';
@@ -1311,15 +1345,18 @@
             
             let lastMsgKeyInLoop = null;
             msgs.forEach(msg => {
-                if (msg.sender !== userID && lastProcessedMsgKey !== null && lastProcessedMsgKey !== msg.key) {
+                if (hasInitialMessageSnapshot && !seenMessageKeys.has(msg.key) && msg.sender !== userID) {
                     playSound('receive');
                 }
+                seenMessageKeys.add(msg.key);
                 lastMsgKeyInLoop = msg.key;
 
                 const div = document.createElement('div');
                 const isMine = msg.sender === userID;
                 div.className = `message ${isMine ? 'outgoing' : 'incoming'}`;
                 div.id = 'msg-' + msg.key;
+                div.dataset.sender = msg.sender || '';
+                div.dataset.replyText = typeof msg.text === 'string' ? msg.text.slice(0, 40) : '';
                 
                 let checkmark = '';
                 if (isMine) {
@@ -1340,6 +1377,19 @@
                     const rAuthor = usersDB[msgsObj[msg.replyTo].sender]?.name || 'Юзер';
                     const rText = msgsObj[msg.replyTo].text.substring(0, 40);
                     replyDiv.textContent = `${rAuthor}: ${rText}...`;
+                    replyDiv.style.cursor = 'pointer';
+                    replyDiv.title = 'Перейти к исходному сообщению';
+                    replyDiv.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        const original = document.getElementById('msg-' + msg.replyTo);
+                        if (original) {
+                            original.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            original.classList.add('reply-highlight');
+                            setTimeout(() => original.classList.remove('reply-highlight'), 1200);
+                        } else {
+                            showToast('Исходное сообщение не найдено', 'error');
+                        }
+                    });
                     bubble.appendChild(replyDiv);
                 }
 
@@ -1390,6 +1440,7 @@
             });
             
             if (lastMsgKeyInLoop) lastProcessedMsgKey = lastMsgKeyInLoop;
+            hasInitialMessageSnapshot = true;
             
             if (isAtBottom) {
                 setTimeout(() => container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' }), 50);
@@ -1549,14 +1600,14 @@
                 const msgDiv = swipingMsg.closest('.message');
                 if (msgDiv) {
                     const msgId = msgDiv.id.replace('msg-', '');
-                    const msgObj = ctxMsgData;
+                    const msgObj = msgDiv ? { sender: msgDiv.dataset.sender, text: msgDiv.dataset.replyText } : null;
                     if (msgObj) {
                         replyToId = msgId;
                         const ra = document.getElementById('replyAuthor');
                         const rt = document.getElementById('replyText');
                         const rb = document.getElementById('replyBlock');
-                        if (ra) ra.innerText = usersDB[msgObj.sender]?.name || 'Вы';
-                        if (rt) rt.innerText = (msgObj.text || '').substring(0, 40);
+                        if (ra) ra.innerText = usersDB[msgObj.sender]?.name || (msgObj.sender === userID ? 'Вы' : 'Юзер');
+                        if (rt) rt.innerText = msgObj.text || '';
                         if (rb) rb.style.display = 'block';
                         document.getElementById('msgInput').focus();
                     }
@@ -1596,6 +1647,29 @@
             document.getElementById('ctxMenu').classList.add('active');
         };
         window.closeCtxMenu = function(e) { if (!e || e.target.id === 'ctxMenu' || e.type === 'click') document.getElementById('ctxMenu').classList.remove('active'); };
+        window.ctxCopy = async function() {
+            const value = typeof ctxMsgData?.text === 'string' ? ctxMsgData.text : '';
+            if (!value) { showToast('В этом сообщении нет текста для копирования', 'error'); closeCtxMenu(); return; }
+            try {
+                if (navigator.clipboard && window.isSecureContext) {
+                    await navigator.clipboard.writeText(value);
+                } else {
+                    const helper = document.createElement('textarea');
+                    helper.value = value;
+                    helper.style.position = 'fixed';
+                    helper.style.opacity = '0';
+                    document.body.appendChild(helper);
+                    helper.select();
+                    const copied = document.execCommand('copy');
+                    helper.remove();
+                    if (!copied) throw new Error('Копирование недоступно');
+                }
+                showToast('Текст скопирован', 'success');
+            } catch (e) {
+                showToast('Не удалось скопировать текст', 'error');
+            }
+            closeCtxMenu();
+        };
         window.ctxReply = function() {
             if (!ctxMsgData) return;
             replyToId = ctxMsgKey;
@@ -1659,10 +1733,9 @@
         };
         window.ctxDeleteGlobal = async function() {
             if (!ctxMsgData || ctxMsgData.sender !== userID) { showToast('Вы можете удалять у всех только свои сообщения!', 'error'); closeCtxMenu(); return; }
-            const msgElements = document.querySelectorAll('.message');
-            const lastMsg = msgElements[msgElements.length - 1];
-            if (lastMsg) {
-                lastMsg.classList.add('deleting');
+            const targetMessage = document.getElementById('msg-' + ctxMsgKey);
+            if (targetMessage) {
+                targetMessage.classList.add('deleting');
                 await new Promise(r => setTimeout(r, 300));
             }
             try {
@@ -1703,7 +1776,12 @@
             } catch (e) { showToast('Ошибка: ' + e.message, 'error'); } finally { isSending = false; }
         };
 
-        window.handleKeyPress = function(event) { if (event.key === 'Enter') sendMessage(); };
+        window.handleKeyPress = function(event) {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                sendMessage();
+            }
+        };
         window.openImagePicker = function() { document.getElementById('imageInput').click(); };
         
         window.sendImage = function(event) {
@@ -1762,10 +1840,15 @@
             if (groupsDB[currentChatID] && groupsDB[currentChatID].type === 'channel' && groupsDB[currentChatID].creator !== userID) return showToast('В этом канале писать может только создатель!', 'error');
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return showToast('Ваш браузер не поддерживает запись голоса.', 'error');
 
+            if (typeof MediaRecorder === 'undefined') return showToast('Запись голосовых не поддерживается этим браузером.', 'error');
+
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
-                mediaRecorder = new MediaRecorder(stream, { mimeType: mimeType });
+                let recorderOptions = {};
+                if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/webm')) recorderOptions.mimeType = 'audio/webm';
+                else if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/mp4')) recorderOptions.mimeType = 'audio/mp4';
+                mediaRecorder = new MediaRecorder(stream, recorderOptions);
+                const mimeType = mediaRecorder.mimeType || 'audio/webm';
                 audioChunks = [];
                 const targetChat = currentChatID;
                 const senderUid = userID;
@@ -2183,8 +2266,14 @@
             } catch(e) { showToast('Ошибка: ' + e.message, 'error'); }
         };
 
-        window.openModal = function(id) { document.getElementById(id).classList.add('active'); };
-        window.closeModal = function(id) { document.getElementById(id).classList.remove('active'); };
+        window.openModal = function(id) {
+            const modal = document.getElementById(id);
+            if (modal) modal.classList.add('active');
+        };
+        window.closeModal = function(id) {
+            const modal = document.getElementById(id);
+            if (modal) modal.classList.remove('active');
+        };
         window.overlayClick = function(e, id) { if (e.target.id === id) closeModal(id); };
         
         window.openLogoutModal = function() { openModal('logout-modal'); };
@@ -2290,6 +2379,22 @@
                     .catch(err => console.warn('SW ошибка:', err));
             });
         }
+
+        window.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') {
+                const activeModal = document.querySelector('.modal-overlay.active');
+                if (activeModal) activeModal.classList.remove('active');
+                document.getElementById('ctxMenu')?.classList.remove('active');
+                document.getElementById('forwardMenu')?.classList.remove('active');
+                document.getElementById('chatActionMenu')?.classList.remove('active');
+                const lightbox = document.getElementById('lightbox');
+                if (lightbox) lightbox.style.display = 'none';
+            }
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+                event.preventDefault();
+                if (document.getElementById('mainApp')?.style.display !== 'none') openGlobalSearch();
+            }
+        });
 
         window.addEventListener('load', () => {
             let savedTheme = localStorage.getItem('voxTheme') || 'default';
