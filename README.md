@@ -1,6 +1,6 @@
 # VOX NEO
 
-A Russian-language web messenger prototype built as a single-page HTML app with Firebase Authentication and Firebase Realtime Database.
+A Russian-language web messenger prototype built as a single-page HTML app with Firebase Authentication and Firebase Realtime Database. The current development branch is VOX NEO 1.7.
 
 ## Current structure
 
@@ -32,6 +32,15 @@ The Firebase project configuration is currently embedded in `index.html`. Fireba
 4. Decide how account deletion, data export, retention, and moderation will work.
 5. Do not describe the app as end-to-end encrypted. The current client does not implement E2EE.
 6. Review Firebase quotas and avoid storing large base64 media payloads directly in Realtime Database for a production service. Use Firebase Storage with access rules for media.
+
+## Usability updates in 1.7
+
+- Copy text from a message context menu.
+- Click a reply preview to jump to the original message.
+- Use `Ctrl+K` / `Cmd+K` to open global search and `Escape` to close overlays.
+- Improve Firebase Authentication error messages for common sign-in and registration failures.
+- Improve voice-recording MIME type fallback across browsers.
+- Keep the stored online status in sync when the user changes the hide-status privacy setting.
 
 ## Current limitations
 
