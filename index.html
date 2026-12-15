@@ -628,6 +628,8 @@
         let currentSearchTab = 'all';
         let recentSearches = [];
         let lastProcessedMsgKey = null;
+        let seenMessageKeys = new Set();
+        let hasInitialMessageSnapshot = false;
         let reactionTargetMsgId = null;
         let actionTargetChatID = null;
         let actionTargetChatName = null;
@@ -781,13 +783,18 @@
                     if (!voxId) throw new Error('Не удалось создать уникальный ID.');
 
                     try {
-                        await set(ref(db, 'users/' + newUid), { name: email.split('@')[0], voxId: voxId, avatar: tempAvatarBase64 || "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } });
-                        try { await set(ref(db, 'vox_ids/' + voxId), newUid); } catch(e) {}
+                        const profile = { name: email.split('@')[0], voxId: voxId, avatar: tempAvatarBase64 || "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } };
+                        await update(ref(db), { [`users/${newUid}`]: profile, [`vox_ids/${voxId}`]: newUid });
                     } catch (profileError) {
                         await userCredential.user.delete();
                         throw new Error('Ошибка создания профиля: ' + profileError.message);
                     }
-                    try { await sendEmailVerification(userCredential.user); } catch(e) {}
+                    try {
+                        await sendEmailVerification(userCredential.user);
+                        showToast('Аккаунт создан. Проверьте почту: письмо для подтверждения отправлено.', 'success');
+                    } catch (verificationError) {
+                        showToast('Аккаунт создан, но письмо подтверждения не отправилось: ' + verificationError.message, 'error');
+                    }
                     isRegisterMode = false;
                 } else {
                     await signInWithEmailAndPassword(auth, email, password);
@@ -808,7 +815,10 @@
                     let profileSnap = await get(ref(db, 'users/' + userID));
                     if (!profileSnap.exists()) { 
                         const voxId = 'VOX-' + Math.random().toString(36).substring(2, 6).toUpperCase();
-                        await set(ref(db, 'users/' + userID), { name: 'Гость', voxId: voxId, avatar: "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } });
+                        await update(ref(db), {
+                            [`users/${userID}`]: { name: 'Гость', voxId: voxId, avatar: "", status: 'offline', lastSeen: Date.now(), privacy: { hideStatus: false, hideProfile: false } },
+                            [`vox_ids/${voxId}`]: userID
+                        });
                         profileSnap = await get(ref(db, 'users/' + userID));
                     }
                     if (!profileSnap.val().voxId) {
@@ -1139,6 +1149,8 @@
             
             currentChatID = friendID;
             lastProcessedMsgKey = null;
+            seenMessageKeys = new Set();
+            hasInitialMessageSnapshot = false;
             replyToId = null;
             const rb = document.getElementById('replyBlock');
             if (rb) rb.style.display = 'none';
@@ -1311,15 +1323,18 @@
             
             let lastMsgKeyInLoop = null;
             msgs.forEach(msg => {
-                if (msg.sender !== userID && lastProcessedMsgKey !== null && lastProcessedMsgKey !== msg.key) {
+                if (hasInitialMessageSnapshot && !seenMessageKeys.has(msg.key) && msg.sender !== userID) {
                     playSound('receive');
                 }
+                seenMessageKeys.add(msg.key);
                 lastMsgKeyInLoop = msg.key;
 
                 const div = document.createElement('div');
                 const isMine = msg.sender === userID;
                 div.className = `message ${isMine ? 'outgoing' : 'incoming'}`;
                 div.id = 'msg-' + msg.key;
+                div.dataset.sender = msg.sender || '';
+                div.dataset.replyText = typeof msg.text === 'string' ? msg.text.slice(0, 40) : '';
                 
                 let checkmark = '';
                 if (isMine) {
@@ -1390,6 +1405,7 @@
             });
             
             if (lastMsgKeyInLoop) lastProcessedMsgKey = lastMsgKeyInLoop;
+            hasInitialMessageSnapshot = true;
             
             if (isAtBottom) {
                 setTimeout(() => container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' }), 50);
@@ -1549,14 +1565,14 @@
                 const msgDiv = swipingMsg.closest('.message');
                 if (msgDiv) {
                     const msgId = msgDiv.id.replace('msg-', '');
-                    const msgObj = ctxMsgData;
+                    const msgObj = msgDiv ? { sender: msgDiv.dataset.sender, text: msgDiv.dataset.replyText } : null;
                     if (msgObj) {
                         replyToId = msgId;
                         const ra = document.getElementById('replyAuthor');
                         const rt = document.getElementById('replyText');
                         const rb = document.getElementById('replyBlock');
-                        if (ra) ra.innerText = usersDB[msgObj.sender]?.name || 'Вы';
-                        if (rt) rt.innerText = (msgObj.text || '').substring(0, 40);
+                        if (ra) ra.innerText = usersDB[msgObj.sender]?.name || (msgObj.sender === userID ? 'Вы' : 'Юзер');
+                        if (rt) rt.innerText = msgObj.text || '';
                         if (rb) rb.style.display = 'block';
                         document.getElementById('msgInput').focus();
                     }
@@ -1659,10 +1675,9 @@
         };
         window.ctxDeleteGlobal = async function() {
             if (!ctxMsgData || ctxMsgData.sender !== userID) { showToast('Вы можете удалять у всех только свои сообщения!', 'error'); closeCtxMenu(); return; }
-            const msgElements = document.querySelectorAll('.message');
-            const lastMsg = msgElements[msgElements.length - 1];
-            if (lastMsg) {
-                lastMsg.classList.add('deleting');
+            const targetMessage = document.getElementById('msg-' + ctxMsgKey);
+            if (targetMessage) {
+                targetMessage.classList.add('deleting');
                 await new Promise(r => setTimeout(r, 300));
             }
             try {
